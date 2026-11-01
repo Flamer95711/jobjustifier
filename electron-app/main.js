@@ -19,11 +19,31 @@ if (app && app.commandLine) {
   app.commandLine.appendSwitch("disable-gpu");
 }
 
-const orchestrator = require("./scraper/orchestrator");
-const { scoreRecords } = require("./python/bridge");
-
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 const SCRAPED_DIR = path.join(PROJECT_ROOT, "data", "scraped");
+
+function loadEnvFile() {
+  const envPath = path.join(PROJECT_ROOT, ".env");
+  if (fs.existsSync(envPath)) {
+    const content = fs.readFileSync(envPath, "utf8");
+    for (const line of content.split("\n")) {
+      const match = line.match(/^\s*([\w.-]+)\s*=\s*(.*)?\s*$/);
+      if (match) {
+        const key = match[1];
+        let val = (match[2] || "").trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+          val = val.slice(1, -1);
+        }
+        if (!process.env[key]) process.env[key] = val;
+      }
+    }
+  }
+}
+
+loadEnvFile();
+
+const orchestrator = require("./scraper/orchestrator");
+const { scoreRecords } = require("./python/bridge");
 
 const SIDEBAR_WIDTH = 320;
 const RIGHT_PANEL_WIDTH = 400;
@@ -224,58 +244,53 @@ ipcMain.on("ui:start-scrape", async (_evt, payload) => {
   }
 });
 
-function loadEnvFile() {
-  const envPath = path.join(PROJECT_ROOT, ".env");
-  if (fs.existsSync(envPath)) {
-    const content = fs.readFileSync(envPath, "utf8");
-    for (const line of content.split("\n")) {
-      const match = line.match(/^\s*([\w.-]+)\s*=\s*(.*)?\s*$/);
-      if (match) {
-        const key = match[1];
-        let val = (match[2] || "").trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) process.env[key] = val;
-      }
-    }
-  }
-}
-
-loadEnvFile();
-
 ipcMain.handle("ui:export-excel", async (_evt, { records, keywords }) => {
   if (!records || records.length === 0) {
     throw new Error("No records to export.");
   }
 
-  const sheetUrl = process.env.GOOGLE_SHEET_URL || "https://script.google.com/macros/s/AKfycbwGGwGhRbaPeiyxB9TldAkF3Z8OS3OWk_kh5zE5gdKJG4EzpCzf4oZqxjs27xkoOeCM/exec";
+  const sheetUrl = (process.env.GOOGLE_SHEET_URL || "").trim();
+  let sheetWarning = null;
 
   if (sheetUrl && sheetUrl.startsWith("http")) {
-    try {
-      const headers = ["Job Role", "Company Name", "Apply Link", "Job Profile", "Required Experience", "Risk Level", "Fraud %"];
-      const rows = records.map((record) => [
-        record.title || "",
-        record.company_name || "",
-        record.source_url || "",
-        truncateText(record.description),
-        record.required_experience || "",
-        riskLevel(record.fraud_probability),
-        record.fraud_probability != null ? (record.fraud_probability * 100).toFixed(1) : "0.0",
-      ]);
+    if (sheetUrl.includes("docs.google.com/spreadsheets")) {
+      sheetWarning = "GOOGLE_SHEET_URL is a docs.google.com link. Direct web post requires an Apps Script Web App URL (script.google.com/macros/s/.../exec).";
+      sendProgress({ type: "error", message: sheetWarning });
+    } else {
+      try {
+        const headers = ["Job Role", "Company Name", "Apply Link", "Job Profile", "Required Experience", "Risk Level", "Fraud %"];
+        const rows = records.map((record) => [
+          record.title || "",
+          record.company_name || "",
+          record.source_url || "",
+          truncateText(record.description),
+          record.required_experience || "",
+          riskLevel(record.fraud_probability),
+          record.fraud_probability != null ? (record.fraud_probability * 100).toFixed(1) : "0.0",
+        ]);
 
-      const response = await fetch(sheetUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ headers, rows }),
-      });
+        const response = await fetch(sheetUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ headers, rows }),
+          redirect: "follow",
+        });
 
-      if (response.ok) {
-        return { ok: true, path: `Google Sheet (${records.length} rows updated)` };
+        const respText = await response.text();
+        if (response.ok && !respText.includes("ServiceLogin") && !respText.includes("<title>Google Accounts</title>") && !respText.includes("Page not found")) {
+          return { ok: true, path: `Google Sheet (${records.length} rows updated)` };
+        } else {
+          sheetWarning = `Google Sheet Web App error (HTTP ${response.status}). Verify Web App deployment ('Who has access: Anyone').`;
+          sendProgress({ type: "error", message: sheetWarning });
+        }
+      } catch (err) {
+        sheetWarning = `Google Sheet export failed: ${err.message}`;
+        sendProgress({ type: "error", message: sheetWarning });
       }
-    } catch (err) {
-      console.error("Google Sheet export failed, writing Excel fallback:", err);
     }
+  } else {
+    sheetWarning = "No GOOGLE_SHEET_URL configured in .env. Falling back to local Excel export.";
+    sendProgress({ type: "log", message: sheetWarning });
   }
 
   fs.mkdirSync(SCRAPED_DIR, { recursive: true });
@@ -288,7 +303,7 @@ ipcMain.handle("ui:export-excel", async (_evt, { records, keywords }) => {
     defaultPath,
     filters: [{ name: "Excel Workbook", extensions: ["xlsx"] }],
   });
-  if (canceled || !filePath) return { ok: false };
+  if (canceled || !filePath) return { ok: false, canceled: true, error: sheetWarning };
 
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet("Jobs");
@@ -321,5 +336,5 @@ ipcMain.handle("ui:export-excel", async (_evt, { records, keywords }) => {
   }
 
   await workbook.xlsx.writeFile(filePath);
-  return { ok: true, path: filePath };
+  return { ok: true, path: filePath, fallback: Boolean(sheetWarning), reason: sheetWarning };
 });

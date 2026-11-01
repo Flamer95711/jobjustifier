@@ -100,6 +100,12 @@ def update_google_sheet(sheet_url: str, df: pd.DataFrame, creds_path: str = None
             payload = {"headers": headers, "rows": rows}
             resp = requests.post(sheet_url, json=payload, timeout=15, allow_redirects=True)
             if resp.status_code == 200:
+                if "accounts.google.com" in resp.url or "ServiceLogin" in resp.text:
+                    print("[Google Sheets Error] Web App redirected to login. Redeploy Apps Script with 'Who has access: Anyone'.")
+                    return False
+                if "Page not found" in resp.text or "<title>Page not found</title>" in resp.text:
+                    print("[Google Sheets Error] Web App URL not found (404). Check deployment ID in GOOGLE_SHEET_URL.")
+                    return False
                 print(f"\n[Google Sheets] Successfully posted {len(df)} rows to Google Sheet Web App.")
                 return True
             print(f"[Google Sheets Error] Web App returned status {resp.status_code}: {resp.text}")

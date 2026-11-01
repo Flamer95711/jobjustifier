@@ -4,13 +4,31 @@
 
 const { spawn } = require("child_process");
 const path = require("path");
+const fs = require("fs");
+const os = require("os");
 
 const PROJECT_ROOT = path.resolve(__dirname, "..", "..");
 const SCORE_SCRIPT = path.join(PROJECT_ROOT, "src", "score_records.py");
 
 function pickPython() {
-  if (process.env.PYTHON_BIN) return process.env.PYTHON_BIN;
-  if (process.env.PYTHON) return process.env.PYTHON;
+  const explicit = process.env.PYTHON_BIN || process.env.PYTHON;
+  if (explicit && fs.existsSync(explicit)) return explicit;
+
+  const candidates = [
+    explicit,
+    path.join(PROJECT_ROOT, ".venv", "bin", "python"),
+    path.join(PROJECT_ROOT, "venv", "bin", "python"),
+    path.join(os.homedir(), "anaconda3", "bin", "python"),
+    path.join(os.homedir(), "miniconda3", "bin", "python"),
+    process.env.CONDA_PREFIX ? path.join(process.env.CONDA_PREFIX, "bin", "python") : null,
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
   return process.platform === "win32" ? "python" : "python3";
 }
 

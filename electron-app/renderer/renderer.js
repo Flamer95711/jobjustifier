@@ -129,7 +129,17 @@ els.exportBtn.addEventListener("click", async () => {
   if (!state.lastRecords.length) return;
   try {
     const result = await window.scrapeApi.exportExcel(state.lastRecords, state.lastKeywords);
-    if (result.ok) logLine(`Exported to ${result.path}`, "detail");
+    if (result.ok) {
+      if (result.fallback) {
+        logLine(`Google Sheet unavailable: ${result.reason}`, "error");
+        logLine(`Saved local Excel file: ${result.path}`, "detail");
+      } else {
+        logLine(`Exported to ${result.path}`, "detail");
+      }
+    } else if (result.canceled) {
+      if (result.error) logLine(result.error, "error");
+      logLine("Excel save canceled.", "detail");
+    }
   } catch (err) {
     logLine(`Export failed: ${err.message}`, "error");
   }
