@@ -51,6 +51,9 @@ function doPost(e) {
       headerRange.setBackground("#3860F2");
       headerRange.setFontColor("#FFFFFF");
       sheet.setFrozenRows(1);
+      for (var col = 1; col <= headers.length; col++) {
+        sheet.autoResizeColumn(col);
+      }
     }
 
     // Append rows

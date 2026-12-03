@@ -11,3 +11,11 @@ data/.linkedin_cookies.pkl
 electron-app/node_modules/
 electron-app/dist/
 
+
+# Python virtualenv
+.venv/
+venv/
+.pytest_cache/
+
+# Scraped output and the local job tracker are personal data, not code
+data/scraped/*.xlsx

@@ -2,48 +2,88 @@
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>LinkedIn Job Scraper — Live View</title>
+  <title>Job Hunt — scrape, triage, apply</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div id="topbar">
+  <header id="topbar">
     <div class="brand">
-      <span class="brand-mark">⚡</span>
-      <div class="brand-text">
-        <div class="brand-title">LinkedIn Job Scraper</div>
-        <div class="brand-sub">Live view &middot; fraud triage</div>
+      <span class="brand-mark" aria-hidden="true"></span>
+      <h1 class="brand-title">Job Hunt</h1>
+    </div>
+
+    <div class="ledger" id="ledger">
+      <div class="ledger-cell">
+        <span class="ledger-value" id="statTracked">0</span>
+        <span class="ledger-label">tracked</span>
+      </div>
+      <div class="ledger-cell">
+        <span class="ledger-value accent-signal" id="statToApply">0</span>
+        <span class="ledger-label">to apply</span>
+      </div>
+      <div class="ledger-cell">
+        <span class="ledger-value accent-settled" id="statApplied">0</span>
+        <span class="ledger-label">applied</span>
       </div>
     </div>
+
     <div class="topbar-right">
-      <span id="viewUrl" class="view-url">Not started yet</span>
+      <div class="workspace-switch" id="workspaceSwitch" role="tablist">
+        <button class="workspace-btn active" data-workspace="live" role="tab">Live view</button>
+        <button class="workspace-btn" data-workspace="tracker" role="tab">Tracker</button>
+      </div>
       <span id="liveBadge" class="live-badge idle"><span class="dot"></span>Idle</span>
     </div>
-  </div>
+  </header>
 
   <aside id="sidebar">
-    <div id="modeTabs" class="tabs">
-      <button class="tab active" data-mode="public">
-        <span class="tab-icon">🌐</span> Public
-      </button>
-      <button class="tab" data-mode="auth">
-        <span class="tab-icon">🔐</span> Authenticated
-      </button>
+    <div class="rail-section">
+      <h2 class="rail-title">Where to search</h2>
+      <div id="modeTabs" class="sources">
+        <button class="tab active" data-mode="public" data-source="linkedin">
+          <span class="source-dot" data-source="linkedin"></span> LinkedIn
+        </button>
+        <button class="tab" data-mode="auth" data-source="linkedin-auth">
+          <span class="source-dot" data-source="linkedin-auth"></span> LinkedIn, signed in
+        </button>
+        <button class="tab" data-mode="indeed" data-source="indeed">
+          <span class="source-dot" data-source="indeed"></span> Indeed
+        </button>
+        <button class="tab" data-mode="greenhouse" data-source="greenhouse">
+          <span class="source-dot" data-source="greenhouse"></span> Greenhouse
+        </button>
+        <button class="tab" data-mode="naukri" data-source="naukri">
+          <span class="source-dot" data-source="naukri"></span> Naukri
+        </button>
+        <button class="tab" data-mode="instahyre" data-source="instahyre">
+          <span class="source-dot" data-source="instahyre"></span> Instahyre
+        </button>
+        <button class="tab" data-mode="wellfound" data-source="wellfound">
+          <span class="source-dot" data-source="wellfound"></span> Wellfound
+        </button>
+        <button class="tab pending" disabled data-source="ycombinator">
+          <span class="source-dot" data-source="ycombinator"></span> Y Combinator <span class="pending-tag">next</span>
+        </button>
+      </div>
+
+      <p id="modeNote" class="note">
+        Reads LinkedIn's logged-out job pages. Keep the volume low — LinkedIn throttles guests quickly.
+      </p>
+
+      <div id="authControls" class="hidden">
+        <button id="loginBtn" class="secondary">Open LinkedIn login</button>
+        <div class="auth-row">
+          <div id="loginStatus" class="status-pill unknown"><span class="dot"></span>Checking session</div>
+          <button id="signOutBtn" class="ghost-btn">Sign out</button>
+        </div>
+      </div>
     </div>
 
-    <p id="modeNote" class="note">
-      Scrapes LinkedIn's logged-out job search pages. Lower risk, still against LinkedIn's ToS — keep volume low.
-    </p>
+    <form id="scrapeForm" class="rail-section">
+      <h2 class="rail-title">What to look for</h2>
 
-    <div id="authControls" class="hidden">
-      <button id="loginBtn" class="secondary">
-        <span class="btn-icon">🔑</span> Open LinkedIn Login
-      </button>
-      <div id="loginStatus" class="status-pill unknown"><span class="dot"></span>Login status unknown</div>
-    </div>
-
-    <form id="scrapeForm" class="card">
-      <label>Job profile
-        <input type="text" id="keywords" list="jobProfileList" placeholder="Pick one or type your own" required autocomplete="off" />
+      <label>Role
+        <input type="text" id="keywords" list="jobProfileList" placeholder="Software Engineer" required autocomplete="off" />
         <datalist id="jobProfileList">
           <option value="Software Engineer">
           <option value="Data Analyst">
@@ -51,118 +91,120 @@
           <option value="Data Engineer">
           <option value="Machine Learning Engineer">
           <option value="Product Manager">
-          <option value="Project Manager">
           <option value="Business Analyst">
           <option value="Frontend Developer">
           <option value="Backend Developer">
           <option value="Full Stack Developer">
           <option value="DevOps Engineer">
           <option value="UX Designer">
-          <option value="UI Designer">
-          <option value="Graphic Designer">
-          <option value="Marketing Manager">
-          <option value="Sales Executive">
-          <option value="HR Manager">
-          <option value="Financial Analyst">
-          <option value="Accountant">
-          <option value="Customer Support">
           <option value="Content Writer">
-          <option value="Operations Manager">
         </datalist>
       </label>
 
       <label>Location
-        <input type="text" id="location" list="locationList" placeholder="Pick one or type your own" autocomplete="off" />
+        <input type="text" id="location" list="locationList" placeholder="India" autocomplete="off" />
         <datalist id="locationList">
           <option value="Remote">
+          <option value="India">
+          <option value="Bangalore, India">
+          <option value="Hyderabad, India">
+          <option value="Pune, India">
           <option value="United States">
           <option value="United Kingdom">
           <option value="Canada">
-          <option value="India">
           <option value="Germany">
-          <option value="Australia">
           <option value="Singapore">
-          <option value="United Arab Emirates">
-          <option value="New York, United States">
-          <option value="San Francisco, United States">
-          <option value="London, United Kingdom">
-          <option value="Bangalore, India">
-          <option value="Toronto, Canada">
-          <option value="Berlin, Germany">
-          <option value="Sydney, Australia">
         </datalist>
       </label>
 
       <div class="field-row">
-        <label>Experience level
+        <label>Seniority
           <select id="experienceLevel">
             <option value="">Any</option>
             <option value="internship">Internship</option>
             <option value="entry">Entry level</option>
             <option value="associate">Associate</option>
-            <option value="mid-senior">Mid-Senior level</option>
+            <option value="mid-senior">Mid-senior</option>
             <option value="director">Director</option>
             <option value="executive">Executive</option>
           </select>
         </label>
-        <label>Years exp
-          <input type="number" id="experienceYears" placeholder="e.g. 3" min="0" max="50" />
+        <label>Your years
+          <input type="number" id="experienceYears" placeholder="2" min="0" max="50" />
         </label>
       </div>
 
-      <label>Posted within (hours)
-        <input type="number" id="postedWithinHours" placeholder="e.g. 1 = last hour, blank = any time" min="1" />
-      </label>
-
-      <label>Max jobs
-        <input type="number" id="maxJobs" value="15" min="1" max="100" />
-      </label>
+      <div class="field-row">
+        <label>Posted within
+          <input type="number" id="postedWithinHours" placeholder="48 hours" min="1" />
+        </label>
+        <label>Stop after
+          <input type="number" id="maxJobs" value="15" min="1" max="100" />
+        </label>
+      </div>
 
       <div class="button-row">
-        <button type="submit" id="startBtn" class="primary">
-          <svg class="icon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-          Start scrape
-        </button>
-        <button type="button" id="stopBtn" class="danger" disabled>
-          <svg class="icon" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-          Stop
-        </button>
+        <button type="submit" id="startBtn" class="primary">Start scrape</button>
+        <button type="button" id="stopBtn" class="danger" disabled>Stop</button>
       </div>
     </form>
+
+    <div class="rail-foot">
+      <span id="viewUrl" class="view-url">Nothing loaded yet</span>
+    </div>
   </aside>
 
-  <aside id="rightPanel">
-    <div class="panel-header">
-      <h2>Progress Log</h2>
+  <main id="stage">
+    <section id="trackerPane" class="pane hidden">
+      <div class="pane-head">
+        <div class="tracker-filters" id="trackerFilters">
+          <button class="tracker-filter active" data-filter="all">Everything</button>
+          <button class="tracker-filter" data-filter="new">To apply</button>
+          <button class="tracker-filter" data-filter="applied">Applied</button>
+        </div>
+        <div class="pane-tools">
+          <span id="trackerStats" class="tracker-stats">0 applied of 0</span>
+          <button id="exportBtn" class="export-btn" disabled>
+            <span id="exportBtnText">Export to Excel</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="exportFeedback" class="export-feedback hidden"></div>
+
+      <div id="resultsWrap">
+        <table id="resultsTable">
+          <thead>
+            <tr>
+              <th class="col-source">Source</th>
+              <th>Role</th>
+              <th>Company</th>
+              <th class="col-where">Where</th>
+              <th class="col-exp">Experience</th>
+              <th class="col-status">Status</th>
+              <th class="col-apply"></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="empty-row">
+              <td colspan="7">
+                <span class="empty-title">Nothing tracked yet</span>
+                <span class="empty-hint">Pick a source, set a role, and start a scrape. Everything it finds lands here.</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <aside id="logRail">
+    <div class="rail-head">
+      <h2 class="rail-title">Progress</h2>
+      <button id="clearLogBtn" class="ghost-btn">Clear</button>
     </div>
     <div id="log" class="log">
-      <div class="log-empty">Progress will show up here once you start a scrape.</div>
-    </div>
-
-    <div class="panel-header results-header">
-      <h2>Results (<span id="resultCount">0</span>)</h2>
-      <button id="exportBtn" class="export-btn" disabled>
-        <svg class="icon" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 3v3h-6V6h6zm-7 0v3H5V6h7zM5 11h7v3H5v-3zm0 8v-3h7v3H5zm14 0h-6v-3h6v3zm0-5h-6v-3h6v3z"/>
-        </svg>
-        Export to Google Sheet
-      </button>
-    </div>
-
-    <div id="resultsWrap">
-      <table id="resultsTable">
-        <thead>
-          <tr>
-            <th>Title</th>
-            <th>Company</th>
-            <th>Exp</th>
-            <th>Risk</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr class="empty-row"><td colspan="4">No results yet — run a scrape to see scored postings here.</td></tr>
-        </tbody>
-      </table>
+      <div class="log-empty">Each step of the scrape shows up here, including every job that gets skipped and why.</div>
     </div>
   </aside>
 

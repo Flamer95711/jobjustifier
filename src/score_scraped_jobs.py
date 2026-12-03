@@ -55,10 +55,13 @@ def _risk_level(prob):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Scrape LinkedIn jobs and flag likely-fake postings.")
-    parser.add_argument("--mode", choices=["public", "auth"], default="public")
+    parser = argparse.ArgumentParser(description="Scrape jobs (LinkedIn, Indeed, Greenhouse) and flag likely-fake postings.")
+    parser.add_argument("--mode", choices=["public", "auth", "indeed", "greenhouse"], default="public")
     parser.add_argument("--keywords", required=True)
     parser.add_argument("--location", default="")
+    parser.add_argument("--experience-level", default=None, help="internship, entry, associate, mid-senior, director, executive")
+    parser.add_argument("--experience-years", type=int, default=None, help="Years of experience, e.g. 1, 2, 5")
+    parser.add_argument("--company", default=None, help="Specific company token (Greenhouse mode)")
     parser.add_argument("--max-jobs", type=int, default=25)
     parser.add_argument("--headless", action="store_true", help="auth mode only")
     parser.add_argument("--threshold", type=float, default=0.5, help="probability cutoff for flagging fraudulent")
@@ -70,12 +73,25 @@ def main():
 
     if args.mode == "public":
         from scraper.public_scraper import scrape
-
         records = scrape(args.keywords, args.location, max_jobs=args.max_jobs)
-    else:
+    elif args.mode == "auth":
         from scraper.auth_scraper import scrape
-
         records = scrape(args.keywords, args.location, max_jobs=args.max_jobs, headless=args.headless)
+    elif args.mode == "indeed":
+        from scraper.indeed_scraper import scrape
+        records = scrape(args.keywords, args.location, max_jobs=args.max_jobs)
+    elif args.mode == "greenhouse":
+        from scraper.greenhouse_scraper import scrape
+        records = scrape(
+            args.keywords,
+            args.location,
+            experience_level=args.experience_level,
+            experience_years=args.experience_years,
+            max_jobs=args.max_jobs,
+            companies=args.company,
+        )
+    else:
+        raise ValueError(f"Unknown mode: {args.mode}")
 
     if not records:
         print("No jobs scraped, nothing to score.")
@@ -97,18 +113,23 @@ def main():
     df["fraud_probability"] = proba.round(4)
     df["fraudulent"] = pred
 
+    notes_col = [
+        f"Risk: {_risk_level(p)} ({(p*100):.1f}%) | Exp: {e or 'Not Specified'}{(' | ' + _truncate(d, 250)) if d else ''}"
+        for p, e, d in zip(df["fraud_probability"], df["required_experience"], df["description"])
+    ]
+
     result = pd.DataFrame(
         {
-            "Job Role": df["title"],
-            "Company Name": df["company_name"],
-            "Apply Link": df["source_url"],
-            "Job Profile": df["description"].apply(_truncate),
-            "Required Experience": df["required_experience"],
-            "Risk Level": df["fraud_probability"].apply(_risk_level),
-            "Fraud %": (df["fraud_probability"] * 100).round(1),
+            "job_url": df["source_url"],
+            "company": df["company_name"],
+            "role": df["title"],
+            "status": "Not Applied",
+            "applied_at": "",
+            "notes": notes_col,
+            "_fraud_prob": df["fraud_probability"],
         }
     )
-    result = result.sort_values("Fraud %", ascending=False)
+    result = result.sort_values("_fraud_prob", ascending=False).drop(columns=["_fraud_prob"])
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -124,11 +145,15 @@ def main():
     print(f"\nScored {len(df)} postings — {n_flagged} flagged as likely fraudulent (threshold={args.threshold}).")
     print(f"Wrote {out_path}")
     print("\nTop flagged postings:")
-    print(
-        result[result["Risk Level"] == "High"][["Job Role", "Company Name", "Fraud %"]]
-        .head(10)
-        .to_string(index=False)
-    )
+    flagged_mask = pred == 1
+    if flagged_mask.any():
+        print(
+            result[flagged_mask][["role", "company", "notes"]]
+            .head(10)
+            .to_string(index=False)
+        )
+    else:
+        print("None flagged as High Risk.")
 
 
 if __name__ == "__main__":
