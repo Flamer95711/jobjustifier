@@ -127,6 +127,11 @@ function resolveIndeedDomainAndLocation(locationStr) {
   return { baseUrl, cleanLocation, isRemote };
 }
 
+function buildIndeedRecommendedUrl(location) {
+  const { baseUrl } = resolveIndeedDomainAndLocation(location);
+  return `${baseUrl}/`;
+}
+
 function buildIndeedSearchUrl(keywords, location, start = 0) {
   const { baseUrl, cleanLocation, isRemote } = resolveIndeedDomainAndLocation(location);
   const params = new URLSearchParams();
@@ -186,8 +191,13 @@ const NAUKRI_LIST_EXTRACT_JS = `
   const results = [];
   const seen = new Set();
 
-  for (const card of document.querySelectorAll('.srp-jobtuple-wrapper, [data-job-id]')) {
-    const jobId = card.getAttribute('data-job-id');
+  for (const card of document.querySelectorAll('.srp-jobtuple-wrapper, article.jobTuple, .jobTuple, [data-job-id]')) {
+    const link = card.querySelector('a[href*="job-listings"], a.title');
+    let jobId = card.getAttribute('data-job-id');
+    if (!jobId && link && link.href) {
+      const m = link.href.match(/-(\\d{6,})(?:$|\\?)/);
+      if (m) jobId = m[1];
+    }
     if (!jobId || seen.has(jobId)) continue;
 
     const lines = String(card.innerText || '')
@@ -196,8 +206,7 @@ const NAUKRI_LIST_EXTRACT_JS = `
       .filter(Boolean);
     if (lines.length === 0) continue;
 
-    const link = card.querySelector('a[href*="job-listings"]');
-    const title = lines[0];
+    const title = (link && link.textContent ? link.textContent.trim() : '') || lines[0];
     if (!title) continue;
     seen.add(jobId);
 
@@ -214,7 +223,11 @@ const NAUKRI_LIST_EXTRACT_JS = `
       location = lines[k];
       break;
     }
-    const description = lines.find((line) => line.length > 60) || null;
+    const descNode = card.querySelector('.job-desc, [class*="job-desc"]');
+    const description =
+      (descNode && descNode.textContent ? descNode.textContent.trim() : null) ||
+      lines.find((line) => line.length > 60 && line !== title && line !== (lines[1] || '')) ||
+      null;
 
     results.push({
       job_id: jobId,
@@ -238,6 +251,90 @@ const NAUKRI_SCROLL_JS = `
   return true;
 })()
 `;
+
+const NAUKRI_DETAIL_EXTRACT_JS = `
+(() => {
+  const descEl = document.querySelector(
+    'section.job-desc, div.job-desc, [class*="job-desc"], [class*="JDC__dang-inner-html"], .dang-inner-html, main article'
+  );
+  return {
+    description: descEl ? descEl.textContent.trim() : null,
+    employment_type: null,
+    required_experience: null,
+    function: null,
+    industry: null,
+  };
+})()
+`;
+
+function naukriClickPageScript(pageNumber) {
+  return `
+(() => {
+  const targetText = String(${JSON.stringify(pageNumber)});
+  const isDisabled = (el) =>
+    !el ||
+    el.disabled ||
+    el.hasAttribute('disabled') ||
+    el.getAttribute('aria-disabled') === 'true' ||
+    /disabled/i.test(String(el.className || ''));
+
+  const candidates = Array.from(document.querySelectorAll('a, button'));
+  const nextEl = candidates.find((el) => {
+    const t = (el.textContent || '').trim().toLowerCase();
+    return t === 'next' || t === 'next >' || t === 'next»';
+  });
+  const pageEl = candidates.find((el) => {
+    if ((el.textContent || '').trim() !== targetText) return false;
+    const href = el.getAttribute('href') || '';
+    if (href && (href.includes('-' + targetText) || href.includes('pageNo=' + targetText) || href.includes('page=' + targetText))) {
+      return true;
+    }
+    const parentText = (el.parentElement && el.parentElement.textContent) || '';
+    return /next|previous|1\\s*2/i.test(parentText);
+  });
+
+  const chosen = pageEl || nextEl;
+  if (!chosen) return { clicked: false, disabled: false };
+  if (isDisabled(chosen)) return { clicked: false, disabled: true };
+
+  chosen.scrollIntoView({ behavior: 'auto', block: 'center' });
+  chosen.click();
+  return { clicked: true, disabled: false };
+})()
+`;
+}
+
+async function advanceNaukriPage(view, { pageNumber, nextUrl, prevIds, delayRange, shouldStop }) {
+  let clickResult = { clicked: false, disabled: false };
+  try {
+    clickResult = (await view.webContents.executeJavaScript(naukriClickPageScript(pageNumber), true)) || clickResult;
+  } catch (_) {}
+
+  if (clickResult.disabled) {
+    return { endOfResults: true };
+  }
+
+  if (clickResult.clicked) {
+    await pause(randomDelay(...delayRange), shouldStop);
+    const deadline = Date.now() + 4500;
+    while (Date.now() < deadline && !shouldStop()) {
+      const loading = typeof view.webContents.isLoading === "function" && view.webContents.isLoading();
+      if (!loading) {
+        try {
+          const current = await view.webContents.executeJavaScript(NAUKRI_LIST_EXTRACT_JS, true);
+          const changed = Array.isArray(current) && current.some((c) => !prevIds.has(c.job_id));
+          if (changed) break;
+        } catch (_) {}
+      }
+      await pause(350, shouldStop);
+    }
+    return { endOfResults: false };
+  }
+
+  await navigate(view, nextUrl);
+  await pause(randomDelay(...delayRange), shouldStop);
+  return { endOfResults: false };
+}
 
 const PUBLIC_SEARCH_URL = buildSearchUrl;
 const AUTH_SEARCH_URL = buildSearchUrl; // same path; content differs by session
@@ -766,8 +863,28 @@ async function navigate(view, url) {
   await loadDone;
 }
 
-function openLogin(view) {
-  return navigate(view, LOGIN_URL);
+const PLATFORM_LOGIN_URLS = {
+  linkedin: "https://www.linkedin.com/login",
+  auth: "https://www.linkedin.com/login",
+  public: "https://www.linkedin.com/login",
+  indeed: "https://secure.indeed.com/auth",
+  naukri: "https://www.naukri.com/nlogin/login",
+  instahyre: "https://www.instahyre.com/login/",
+  wellfound: "https://wellfound.com/login",
+};
+
+function getLoginUrl(mode, location) {
+  if (mode === "indeed" && location) {
+    const { baseUrl } = resolveIndeedDomainAndLocation(location);
+    if (baseUrl && baseUrl !== "https://www.indeed.com") {
+      return `${baseUrl}/account/login`;
+    }
+  }
+  return PLATFORM_LOGIN_URLS[mode] || LOGIN_URL;
+}
+
+function openLogin(view, mode = "linkedin", location = "") {
+  return navigate(view, getLoginUrl(mode, location));
 }
 
 function currentIsLoggedIn(view) {
@@ -986,7 +1103,7 @@ async function collectGuestJobCards(view, { keywords, location, experienceLevel,
   return Array.from(jobs.values()).slice(0, cardTarget);
 }
 
-async function collectJobCards(view, { mode, keywords, location, experienceLevel, experienceYears, postedWithinHours, maxJobs, delayRange, onProgress, shouldStop }) {
+async function collectJobCards(view, { mode, keywords, location, experienceLevel, experienceYears, postedWithinHours, maxJobs, delayRange, recommendedOnly = false, onProgress, shouldStop }) {
   // Use clean keywords for search; LinkedIn experience filtering is handled via the official f_E filter code
   const cleanKeywords = (keywords || "").trim();
 
@@ -994,15 +1111,19 @@ async function collectJobCards(view, { mode, keywords, location, experienceLevel
   let listJs;
   let scrollJs;
   if (mode === "indeed") {
-    searchUrl = buildIndeedSearchUrl(cleanKeywords, location);
+    searchUrl = recommendedOnly ? buildIndeedRecommendedUrl(location) : buildIndeedSearchUrl(cleanKeywords, location);
     listJs = INDEED_LIST_EXTRACT_JS;
     scrollJs = INDEED_SCROLL_JS;
   } else if (mode === "naukri") {
-    searchUrl = buildNaukriSearchUrl(cleanKeywords, location, { experienceYears, postedWithinHours });
+    searchUrl = recommendedOnly
+      ? "https://www.naukri.com/mnjuser/recommendedjobs"
+      : buildNaukriSearchUrl(cleanKeywords, location, { experienceYears, postedWithinHours });
     listJs = NAUKRI_LIST_EXTRACT_JS;
     scrollJs = NAUKRI_SCROLL_JS;
   } else if (mode === "auth") {
-    searchUrl = AUTH_SEARCH_URL(cleanKeywords, location, { experienceLevel, experienceYears, postedWithinHours });
+    searchUrl = recommendedOnly
+      ? "https://www.linkedin.com/jobs/collections/recommended/"
+      : AUTH_SEARCH_URL(cleanKeywords, location, { experienceLevel, experienceYears, postedWithinHours });
     listJs = AUTH_LIST_EXTRACT_JS;
     scrollJs = AUTH_SCROLL_JS;
   } else {
@@ -1027,27 +1148,38 @@ async function collectJobCards(view, { mode, keywords, location, experienceLevel
   }
 
   const filterBits = [];
+  if (recommendedOnly) filterBits.push("recommended feed");
   if (experienceLevel) filterBits.push(experienceLevel);
   if (experienceYears > 0) filterBits.push(`${experienceYears}+ yrs`);
   if (postedWithinHours > 0) filterBits.push(`posted within ${postedWithinHours}h`);
   const filterNote = filterBits.length ? ` [${filterBits.join(", ")}]` : "";
-  onProgress({ type: "log", message: `Opening ${mode.toUpperCase()} search results for "${cleanKeywords}"${location ? " in " + location : ""}${filterNote} ...` });
+  const queryNote = cleanKeywords ? `"${cleanKeywords}"` : "personalized recommendations";
+  onProgress({ type: "log", message: `Opening ${mode.toUpperCase()} ${recommendedOnly ? "recommended jobs" : "search results"} for ${queryNote}${location ? " in " + location : ""}${filterNote} ...` });
   await navigate(view, searchUrl);
   await pause(randomDelay(...delayRange), shouldStop);
 
   const jobs = new Map();
   const skipped = new Map();
   const terms = queryTerms(cleanKeywords);
-  const cardTarget = maxJobs * CARD_OVERSCAN;
+  const cardTarget = mode === "naukri" ? maxJobs * 2 : maxJobs * CARD_OVERSCAN;
+  let readyNaukriCount = 0;
   let stalledRounds = 0;
   let emptyRounds = 0;
+  let stalledPages = 0;
+  let pageStartSeen = 0;
+  let lastReportedFound = -1;
+  let lastFoundIds = new Set();
   let pageStart = 0;
   const maxStalled = 20;
   const maxEmptyRounds = 6;
   const maxPages = 15;
+  const maxStalledPages = 2;
   const pageSize = mode === "indeed" ? 10 : mode === "naukri" ? 20 : 25;
 
-  while (jobs.size < cardTarget && stalledRounds < maxStalled) {
+  const hasEnoughCards = () =>
+    mode === "naukri" ? readyNaukriCount >= maxJobs || jobs.size >= cardTarget : jobs.size >= cardTarget;
+
+  while (!hasEnoughCards() && stalledRounds < maxStalled) {
     if (shouldStop()) {
       onProgress({ type: "log", message: "Stopped by user." });
       break;
@@ -1073,27 +1205,50 @@ async function collectJobCards(view, { mode, keywords, location, experienceLevel
       }
     } else {
       emptyRounds = 0;
+      lastFoundIds = new Set(found.map((j) => j.job_id).filter(Boolean));
     }
 
     const before = jobs.size;
     for (const job of (found || [])) {
-      if (jobs.size >= cardTarget) break;
+      if (hasEnoughCards()) break;
       if (jobs.has(job.job_id) || skipped.has(job.job_id)) continue;
       const reason = rejectionReason(job.title, terms, experienceLevel, experienceYears);
       if (reason) {
         skipped.set(job.job_id, reason);
         continue;
       }
+      const cardExperience =
+        (mode === "naukri" ? extractExperienceFromText(job.description) : null) ||
+        job.required_experience ||
+        null;
+      if (cardExperience && !isExperienceCompatible(cardExperience, experienceLevel, experienceYears)) {
+        skipped.set(job.job_id, "asks for more experience");
+        continue;
+      }
       jobs.set(job.job_id, job);
+      if (mode === "naukri" && job.description) {
+        readyNaukriCount += 1;
+      }
     }
     stalledRounds = jobs.size === before ? stalledRounds + 1 : 0;
-    onProgress({ type: "scroll", found: Math.min(jobs.size, maxJobs), target: maxJobs });
+    const displayFound = Math.min(jobs.size, maxJobs);
+    if (displayFound !== lastReportedFound) {
+      lastReportedFound = displayFound;
+      onProgress({ type: "scroll", found: displayFound, target: maxJobs });
+    }
 
-    if (jobs.size >= cardTarget) break;
+    if (hasEnoughCards()) break;
 
     // A results page holds a fixed number of jobs and scrolling cannot conjure
     // more, so once a page stops yielding new cards, go to the next page.
-    if (stalledRounds >= 2 && pageStart < maxPages * pageSize) {
+    if (!recommendedOnly && stalledRounds >= 2 && pageStart < maxPages * pageSize) {
+      const pageYieldedNew = jobs.size + skipped.size > pageStartSeen;
+      stalledPages = pageYieldedNew ? 0 : stalledPages + 1;
+      if (stalledPages >= maxStalledPages) {
+        onProgress({ type: "log", message: "No new postings found on additional pages — stopping search." });
+        break;
+      }
+
       pageStart += pageSize;
       const pageNumber = pageStart / pageSize + 1;
       const nextUrl =
@@ -1104,9 +1259,25 @@ async function collectJobCards(view, { mode, keywords, location, experienceLevel
             : AUTH_SEARCH_URL(cleanKeywords, location, {
                 experienceLevel, experienceYears, postedWithinHours, start: pageStart,
               });
-      onProgress({ type: "log", message: `Moving to results page ${pageStart / pageSize + 1} ...` });
-      await navigate(view, nextUrl);
-      await pause(randomDelay(...delayRange), shouldStop);
+      onProgress({ type: "log", message: `Moving to results page ${pageNumber} ...` });
+      if (mode === "naukri") {
+        const { endOfResults } = await advanceNaukriPage(view, {
+          pageNumber,
+          nextUrl,
+          prevIds: lastFoundIds,
+          delayRange,
+          shouldStop,
+        });
+        if (endOfResults) {
+          onProgress({ type: "log", message: "Reached the last page of Naukri results." });
+          break;
+        }
+      } else {
+        await navigate(view, nextUrl);
+        await pause(randomDelay(...delayRange), shouldStop);
+      }
+      pageStartSeen = jobs.size + skipped.size;
+      lastFoundIds = new Set();
       stalledRounds = 0;
       emptyRounds = 0;
       continue;
@@ -1150,6 +1321,9 @@ async function fetchJobDetails(view, mode, jobId, delayRange, card = null, shoul
   if (mode === "indeed") {
     url = (card && card.source_url) ? card.source_url : INDEED_JOB_VIEW_URL(jobId);
     detailJs = INDEED_DETAIL_EXTRACT_JS;
+  } else if (mode === "naukri") {
+    url = (card && card.source_url) ? card.source_url : `https://www.naukri.com/job-listings-${jobId}`;
+    detailJs = NAUKRI_DETAIL_EXTRACT_JS;
   } else if (mode === "auth") {
     url = AUTH_JOB_VIEW_URL(jobId);
     detailJs = AUTH_DETAIL_EXTRACT_JS;
@@ -1482,20 +1656,87 @@ function instahyreFunctionFor(keywords) {
   return match ? match.id : null;
 }
 
-async function runInstahyreScrape(view, { keywords, location, experienceLevel, experienceYears, maxJobs, delayRange }, { onProgress, shouldStop }) {
+const INSTAHYRE_OPPORTUNITIES_URL = "https://www.instahyre.com/candidate/opportunities/?matching=true";
+
+const INSTAHYRE_DOM_EXTRACT_JS = `
+(() => {
+  const results = [];
+  const seen = new Set();
+  for (const link of document.querySelectorAll('a[href*="/job-"]')) {
+    const href = link.getAttribute('href') || link.href || '';
+    const match = href.match(/\\/job-(\\d+)/);
+    if (!match) continue;
+    const id = match[1];
+    if (seen.has(id)) continue;
+    const card = link.closest('.employer-block, .opportunity-card, [class*="opportunity"], [class*="job"], li, div') || link;
+    const textLines = String(card.innerText || '')
+      .split('\\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const title = (link.textContent || '').trim() || textLines[0] || '';
+    if (!title) continue;
+    seen.add(id);
+    const fullUrl = href.startsWith('http') ? href : ('https://www.instahyre.com' + (href.startsWith('/') ? '' : '/') + href);
+    results.push({
+      id,
+      title,
+      company_name: textLines.find((l) => l !== title && l.length < 80) || null,
+      locations: textLines.find((l) => /remote|bangalore|bengaluru|hyderabad|pune|delhi|mumbai|gurgaon|gurugram|noida|chennai|india/i.test(l) && l !== title) || '',
+      public_url: fullUrl.split('?')[0],
+      keywords: [],
+    });
+  }
+  return results;
+})()
+`;
+
+async function fetchInstahyrePage(view, url, signedIn) {
+  if (!signedIn) {
+    const resp = await fetch(url, { headers: { Accept: "application/json" } });
+    return { ok: resp.ok, status: resp.status, data: resp.ok ? await resp.json() : null };
+  }
+  return await view.webContents.executeJavaScript(`
+    (async () => {
+      const resp = await fetch(${JSON.stringify(url)}, {
+        credentials: 'include',
+        headers: { 'Accept': 'application/json' },
+      });
+      if (!resp.ok) return { ok: false, status: resp.status, data: null };
+      const data = await resp.json();
+      return { ok: true, status: resp.status, data };
+    })()
+  `, true);
+}
+
+async function runInstahyreScrape(view, { keywords, location, experienceLevel, experienceYears, maxJobs, delayRange, signedIn = false, recommendedOnly = false }, { onProgress, shouldStop }) {
   const terms = queryTerms(keywords);
   const functionId = instahyreFunctionFor(keywords);
   const wantedLocation = (location || "").trim();
 
-  onProgress({
-    type: "log",
-    message: `Reading Instahyre's public job feed${functionId ? " (job function " + functionId + ")" : ""} ...`,
-  });
+  if (signedIn) {
+    onProgress({
+      type: "log",
+      message: `Reading Instahyre ${recommendedOnly ? "recommended opportunities" : "personalized feed"} using your signed-in session ...`,
+    });
+    try {
+      await navigate(view, INSTAHYRE_OPPORTUNITIES_URL);
+      await pause(1200, shouldStop);
+    } catch (_) {}
+  } else {
+    onProgress({
+      type: "log",
+      message: `Reading Instahyre's public job feed${functionId ? " (job function " + functionId + ")" : ""} ...`,
+    });
+  }
 
   const records = [];
   const skipped = new Map();
   let offset = 0;
   let scanned = 0;
+  const endpoint =
+    signedIn && recommendedOnly
+      ? "https://www.instahyre.com/api/v1/candidate_job/"
+      : INSTAHYRE_API;
 
   while (records.length < maxJobs && offset < 1000) {
     if (shouldStop()) {
@@ -1508,46 +1749,49 @@ async function runInstahyreScrape(view, { keywords, location, experienceLevel, e
 
     let page;
     try {
-      const resp = await fetch(`${INSTAHYRE_API}?${params.toString()}`, {
-        headers: { Accept: "application/json" },
-      });
-      if (!resp.ok) {
-        onProgress({ type: "log", message: `Instahyre replied ${resp.status}; stopping there.` });
+      let res = await fetchInstahyrePage(view, `${endpoint}?${params.toString()}`, signedIn);
+      if (!res.ok && signedIn && endpoint !== INSTAHYRE_API) {
+        res = await fetchInstahyrePage(view, `${INSTAHYRE_API}?${params.toString()}`, signedIn);
+      }
+      if (!res.ok) {
+        onProgress({ type: "log", message: `Instahyre replied ${res.status}; checking page cards.` });
         break;
       }
-      page = await resp.json();
+      page = res.data;
     } catch (err) {
       onProgress({ type: "log", message: `Instahyre request failed: ${err.message}` });
       break;
     }
 
-    const jobs = (page && page.objects) || [];
+    const jobs = (page && (page.objects || page.results)) || [];
     if (jobs.length === 0) break;
 
     for (const job of jobs) {
       if (records.length >= maxJobs) break;
       scanned += 1;
 
-      const title = job.title || "";
-      const jobLocations = job.locations || "";
+      const title = job.title || (job.job && job.job.title) || "";
+      const jobObj = job.job || job;
+      const jobId = jobObj.id || job.id;
+      const jobLocations = jobObj.locations || "";
       if (wantedLocation && !locationMatches(wantedLocation, jobLocations)) {
-        skipped.set(job.id, "wrong location");
+        skipped.set(jobId, "wrong location");
         continue;
       }
 
       const reason = rejectionReason(title, terms, experienceLevel, experienceYears);
       if (reason) {
-        skipped.set(job.id, reason);
+        skipped.set(jobId, reason);
         continue;
       }
 
       const record = emptyRecord();
-      record.job_id = `ih_${job.id}`;
+      record.job_id = `ih_${jobId}`;
       record.title = title;
-      record.company_name = (job.employer && job.employer.company_name) || null;
+      record.company_name = (jobObj.employer && jobObj.employer.company_name) || jobObj.company_name || null;
       record.location = jobLocations || null;
-      record.source_url = job.public_url || `https://www.instahyre.com/job-${job.id}/`;
-      record.description = (job.keywords || []).join(", ") || null;
+      record.source_url = jobObj.public_url || `https://www.instahyre.com/job-${jobId}/`;
+      record.description = (jobObj.keywords || []).join(", ") || null;
       record.required_experience = seniorityFromTitle(title);
       record.scraped_at = new Date().toISOString();
       records.push(record);
@@ -1570,6 +1814,38 @@ async function runInstahyreScrape(view, { keywords, location, experienceLevel, e
 
     offset += INSTAHYRE_PAGE_SIZE;
     onProgress({ type: "scroll", found: records.length, target: maxJobs });
+  }
+
+  // Fallback for signed-in Instahyre if API shape differs from guest API
+  if (signedIn && records.length === 0 && !shouldStop()) {
+    try {
+      await navigate(view, INSTAHYRE_OPPORTUNITIES_URL);
+      await pause(1500, shouldStop);
+      const domJobs = await view.webContents.executeJavaScript(INSTAHYRE_DOM_EXTRACT_JS, true);
+      for (const job of domJobs || []) {
+        if (records.length >= maxJobs) break;
+        if (wantedLocation && job.locations && !locationMatches(wantedLocation, job.locations)) continue;
+        const reason = rejectionReason(job.title, terms, experienceLevel, experienceYears);
+        if (reason) continue;
+        const record = emptyRecord();
+        record.job_id = `ih_${job.id}`;
+        record.title = job.title;
+        record.company_name = job.company_name;
+        record.location = job.locations || null;
+        record.source_url = job.public_url;
+        record.required_experience = seniorityFromTitle(job.title);
+        record.scraped_at = new Date().toISOString();
+        records.push(record);
+        onProgress({
+          type: "detail",
+          index: records.length,
+          total: maxJobs,
+          title: record.title,
+          company_name: record.company_name,
+          record,
+        });
+      }
+    } catch (_) {}
   }
 
   if (skipped.size > 0) {
@@ -1685,13 +1961,14 @@ const WELLFOUND_LIST_EXTRACT_JS = `
 })()
 `;
 
-async function runWellfoundScrape(view, { keywords, location, experienceLevel, experienceYears, maxJobs, delayRange }, { onProgress, shouldStop }) {
+async function runWellfoundScrape(view, { keywords, location, experienceLevel, experienceYears, maxJobs, delayRange, signedIn = false, recommendedOnly = false }, { onProgress, shouldStop }) {
   const terms = queryTerms(keywords);
   const records = [];
   const skipped = new Map();
   let page = 1;
 
-  onProgress({ type: "log", message: `Opening Wellfound startup jobs for "${keywords}"${location ? " in " + location : ""} ...` });
+  const queryLabel = keywords ? `"${keywords}"` : "recommended jobs";
+  onProgress({ type: "log", message: `Opening Wellfound ${signedIn && recommendedOnly ? "personalized startup feed" : "startup jobs"} for ${queryLabel}${location ? " in " + location : ""} ...` });
 
   while (records.length < maxJobs && page <= 8) {
     if (shouldStop()) {
@@ -1699,7 +1976,11 @@ async function runWellfoundScrape(view, { keywords, location, experienceLevel, e
       break;
     }
 
-    await navigate(view, buildWellfoundUrl(keywords, location, page));
+    const url =
+      signedIn && recommendedOnly
+        ? (page > 1 ? `https://wellfound.com/jobs?page=${page}` : "https://wellfound.com/jobs")
+        : buildWellfoundUrl(keywords, location, page);
+    await navigate(view, url);
     await pause(randomDelay(...delayRange), shouldStop);
 
     let cards = [];
@@ -1763,11 +2044,11 @@ async function runWellfoundScrape(view, { keywords, location, experienceLevel, e
   return records;
 }
 
-async function runScrape(view, { mode, keywords, location, experienceLevel, experienceYears, postedWithinHours, maxJobs, delayRange }, { onProgress, shouldStop }) {
+async function runScrape(view, { mode, keywords, location, experienceLevel, experienceYears, postedWithinHours, maxJobs, delayRange, signedIn = false, recommendedOnly = false }, { onProgress, shouldStop }) {
   if (mode === "instahyre") {
     return await runInstahyreScrape(
       view,
-      { keywords, location, experienceLevel, experienceYears, maxJobs, delayRange },
+      { keywords, location, experienceLevel, experienceYears, maxJobs, delayRange, signedIn, recommendedOnly },
       { onProgress, shouldStop }
     );
   }
@@ -1775,7 +2056,7 @@ async function runScrape(view, { mode, keywords, location, experienceLevel, expe
   if (mode === "wellfound") {
     return await runWellfoundScrape(
       view,
-      { keywords, location, experienceLevel, experienceYears, maxJobs, delayRange },
+      { keywords, location, experienceLevel, experienceYears, maxJobs, delayRange, signedIn, recommendedOnly },
       { onProgress, shouldStop }
     );
   }
@@ -1788,7 +2069,10 @@ async function runScrape(view, { mode, keywords, location, experienceLevel, expe
     );
   }
 
-  const cards = await collectJobCards(view, { mode, keywords, location, experienceLevel, experienceYears, postedWithinHours, maxJobs, delayRange, onProgress, shouldStop });
+  const cards = await collectJobCards(view, { mode, keywords, location, experienceLevel, experienceYears, postedWithinHours, maxJobs, delayRange, recommendedOnly, onProgress, shouldStop });
+  if (shouldStop()) {
+    return [];
+  }
   onProgress({ type: "log", message: `Found ${cards.length} job cards. Fetching details ...` });
 
   const records = [];
@@ -1801,10 +2085,10 @@ async function runScrape(view, { mode, keywords, location, experienceLevel, expe
     const card = cards[i];
     const record = emptyRecord();
     Object.assign(record, card);
-    const details =
-      mode === "naukri" && card.description
-        ? {}
-        : await fetchJobDetails(view, mode, card.job_id, delayRange, card, shouldStop);
+    const needsDetailFetch = !(mode === "naukri" && card.description);
+    const details = needsDetailFetch
+      ? await fetchJobDetails(view, mode, card.job_id, delayRange, card, shouldStop)
+      : {};
     if (shouldStop()) {
       onProgress({ type: "log", message: "Stopped by user." });
       break;
@@ -1825,7 +2109,7 @@ async function runScrape(view, { mode, keywords, location, experienceLevel, expe
         type: "log",
         message: `Skipped "${record.title}" — asks for ${statedExperience}.`,
       });
-      await pause(randomDelay(...delayRange), shouldStop);
+      if (needsDetailFetch) await pause(randomDelay(...delayRange), shouldStop);
       continue;
     }
 
@@ -1839,7 +2123,7 @@ async function runScrape(view, { mode, keywords, location, experienceLevel, expe
       company_name: record.company_name,
       record,
     });
-    await pause(randomDelay(...delayRange), shouldStop);
+    if (needsDetailFetch) await pause(randomDelay(...delayRange), shouldStop);
   }
 
   if (droppedForExperience > 0) {
@@ -1849,7 +2133,7 @@ async function runScrape(view, { mode, keywords, location, experienceLevel, expe
     });
   }
 
-  if (records.length < maxJobs) {
+  if (!shouldStop() && records.length < maxJobs) {
     onProgress({
       type: "log",
       message:
@@ -1865,6 +2149,7 @@ module.exports = {
   PUBLIC_SEARCH_URL,
   AUTH_SEARCH_URL,
   LOGIN_URL,
+  getLoginUrl,
   openLogin,
   navigate,
   currentIsLoggedIn,

@@ -59,15 +59,94 @@ function truncateText(text, maxChars = JOB_PROFILE_MAX_CHARS) {
   return collapsed.slice(0, maxChars).trimEnd() + "…";
 }
 
+const AUTH_PLATFORMS = {
+  linkedin: {
+    label: "LinkedIn",
+    partition: "persist:linkedin-auth",
+    homeUrl: "https://www.linkedin.com/jobs/",
+    domains: [".linkedin.com", ".www.linkedin.com"],
+    authCookies: ["li_at"],
+  },
+  indeed: {
+    label: "Indeed",
+    partition: "persist:indeed-auth",
+    homeUrl: "https://www.indeed.com/",
+    domains: [".indeed.com", ".in.indeed.com", ".www.indeed.com", ".secure.indeed.com"],
+    authCookies: ["PPID", "SURF", "SHOE", "INDEED_SESSION"],
+  },
+  naukri: {
+    label: "Naukri",
+    partition: "persist:naukri-auth",
+    homeUrl: "https://www.naukri.com/mnjuser/recommendedjobs",
+    domains: [".naukri.com", ".www.naukri.com"],
+    authCookies: ["nauk_at", "MYNAUKRI"],
+  },
+  instahyre: {
+    label: "Instahyre",
+    partition: "persist:instahyre-auth",
+    homeUrl: "https://www.instahyre.com/candidate/opportunities/?matching=true",
+    domains: [".instahyre.com", ".www.instahyre.com"],
+    authCookies: ["sessionid"],
+  },
+  wellfound: {
+    label: "Wellfound",
+    partition: "persist:wellfound-auth",
+    homeUrl: "https://wellfound.com/jobs",
+    domains: [".wellfound.com", ".www.wellfound.com"],
+    authCookies: ["_wellfound_session", "_angellist_session", "remember_user_token"],
+  },
+};
+
+const ALL_MODES = new Set(["linkedin", "public", "auth", "indeed", "greenhouse", "naukri", "instahyre", "wellfound"]);
+const CHROME_UA =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+function normalizePlatform(mode) {
+  if (mode === "public" || mode === "auth") return "linkedin";
+  return ALL_MODES.has(mode) ? mode : "linkedin";
+}
+
 let mainWindow = null;
-let publicView = null;
-let authView = null;
-let currentMode = "public";
+let guestView = null;
+const authViews = new Map();
+let currentMode = "linkedin";
+let currentSignedIn = false;
 let stopRequested = false;
 let scrapeInFlight = false;
 
+function allViews() {
+  const list = [];
+  if (guestView) list.push(guestView);
+  for (const v of authViews.values()) {
+    if (v) list.push(v);
+  }
+  return list;
+}
+
+function getOrCreateAuthView(platform) {
+  const cfg = AUTH_PLATFORMS[platform];
+  if (!cfg) return guestView;
+  const existing = authViews.get(platform);
+  if (existing && !existing.webContents.isDestroyed()) return existing;
+
+  const view = new BrowserView({
+    webPreferences: { partition: cfg.partition, contextIsolation: true },
+  });
+  if (platform !== "linkedin") {
+    view.webContents.setUserAgent(CHROME_UA);
+  }
+  view.setBackgroundColor("#1e1e1e");
+  view.webContents.loadFile(path.join(__dirname, "renderer", "placeholder.html"));
+  wireViewEvents(view);
+  authViews.set(platform, view);
+  return view;
+}
+
 function activeView() {
-  return currentMode === "auth" ? authView : publicView;
+  if (currentSignedIn && AUTH_PLATFORMS[currentMode]) {
+    return getOrCreateAuthView(currentMode);
+  }
+  return guestView;
 }
 
 function layoutViews() {
@@ -79,16 +158,20 @@ function layoutViews() {
     width: Math.max(0, width - SIDEBAR_WIDTH - LOG_RAIL_WIDTH),
     height: Math.max(0, height - TOPBAR_HEIGHT),
   };
-  if (publicView) publicView.setBounds(bounds);
-  if (authView) authView.setBounds(bounds);
+  for (const view of allViews()) {
+    view.setBounds(bounds);
+  }
 }
 
 /** A BrowserView always paints over the page, so the tracker needs it detached. */
 function attachActiveViewForWorkspace() {
   if (!mainWindow) return;
   if (workspace === "tracker") {
-    if (publicView) mainWindow.removeBrowserView(publicView);
-    if (authView) mainWindow.removeBrowserView(authView);
+    for (const view of allViews()) {
+      if (mainWindow.getBrowserViews().includes(view)) {
+        mainWindow.removeBrowserView(view);
+      }
+    }
     return;
   }
   attachActiveView();
@@ -107,8 +190,8 @@ function wireViewEvents(view) {
 
 function attachActiveView() {
   if (!mainWindow) return;
-  for (const view of [publicView, authView]) {
-    if (view && mainWindow.getBrowserViews().includes(view)) {
+  for (const view of allViews()) {
+    if (mainWindow.getBrowserViews().includes(view)) {
       mainWindow.removeBrowserView(view);
     }
   }
@@ -146,46 +229,36 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
 
   const placeholderPath = path.join(__dirname, "renderer", "placeholder.html");
-  publicView = new BrowserView({
+  guestView = new BrowserView({
     webPreferences: { partition: "linkedin-public", contextIsolation: true },
   });
-  authView = new BrowserView({
-    webPreferences: { partition: AUTH_PARTITION, contextIsolation: true },
-  });
-  // Naukri and Wellfound both reject Electron's default user agent.
-  const CHROME_UA =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
-  publicView.webContents.setUserAgent(CHROME_UA);
+  guestView.webContents.setUserAgent(CHROME_UA);
+  guestView.setBackgroundColor("#1e1e1e");
+  guestView.webContents.loadFile(placeholderPath);
 
-  publicView.setBackgroundColor("#1e1e1e");
-  authView.setBackgroundColor("#1e1e1e");
-  publicView.webContents.loadFile(placeholderPath);
+  const linkedinAuthView = getOrCreateAuthView("linkedin");
 
-  // Carry the previous session straight into the view, so the signed-in tab
-  // opens on LinkedIn rather than asking for a login that already happened.
-  // The placeholder is only loaded when there is nothing to restore: loading it
-  // first would navigate away mid-redeem and cancel the request that mints the
-  // new session cookie.
+  // Carry the previous LinkedIn session straight into the view, so the signed-in
+  // flow opens on LinkedIn rather than asking for a login that already happened.
   (async () => {
     const restored = await ensureLinkedInSession();
     console.log(restored ? "[session] LinkedIn session restored" : "[session] no stored LinkedIn session");
-    if (!authView || authView.webContents.isDestroyed()) return;
+    if (!linkedinAuthView || linkedinAuthView.webContents.isDestroyed()) return;
     if (restored) {
-      authView.webContents.loadURL(JOBS_HOME);
+      linkedinAuthView.webContents.loadURL(AUTH_PLATFORMS.linkedin.homeUrl);
     } else {
-      authView.webContents.loadFile(placeholderPath);
+      linkedinAuthView.webContents.loadFile(placeholderPath);
     }
   })();
-  wireViewEvents(publicView);
-  wireViewEvents(authView);
+  wireViewEvents(guestView);
 
   attachActiveView();
 
   mainWindow.on("resize", layoutViews);
   mainWindow.on("closed", () => {
     mainWindow = null;
-    publicView = null;
-    authView = null;
+    guestView = null;
+    authViews.clear();
   });
 }
 
@@ -226,23 +299,53 @@ function saveTracker(store) {
   }
 }
 
+const JOB_STATUSES = {
+  YET_TO_APPLY: "Yet to be applied",
+  GOT_REFERRAL: "Got referral",
+  APPLIED_WITHOUT_REFERRAL: "Applied without referral",
+};
+
+function normalizeStatus(status) {
+  if (status === JOB_STATUSES.GOT_REFERRAL) return JOB_STATUSES.GOT_REFERRAL;
+  if (status === JOB_STATUSES.APPLIED_WITHOUT_REFERRAL || status === "Applied") {
+    return JOB_STATUSES.APPLIED_WITHOUT_REFERRAL;
+  }
+  return JOB_STATUSES.YET_TO_APPLY;
+}
+
+function isAppliedStatus(status) {
+  const normalized = normalizeStatus(status);
+  return (
+    normalized === JOB_STATUSES.GOT_REFERRAL ||
+    normalized === JOB_STATUSES.APPLIED_WITHOUT_REFERRAL
+  );
+}
+
 function trackerRows(store) {
   return Object.entries(store.jobs)
-    .map(([key, job]) => ({ key, ...job }))
+    .map(([key, job]) => ({ key, ...job, status: normalizeStatus(job.status) }))
     .sort((a, b) => {
       // Still to apply first, newest first within each group.
-      if ((a.status === "Applied") !== (b.status === "Applied")) return a.status === "Applied" ? 1 : -1;
+      const aApplied = isAppliedStatus(a.status);
+      const bApplied = isAppliedStatus(b.status);
+      if (aApplied !== bApplied) return aApplied ? 1 : -1;
       return String(b.first_seen || "").localeCompare(String(a.first_seen || ""));
     });
 }
 
 function trackerPayload(store) {
   const rows = trackerRows(store);
+  const yetToApply = rows.filter((r) => r.status === JOB_STATUSES.YET_TO_APPLY).length;
+  const gotReferral = rows.filter((r) => r.status === JOB_STATUSES.GOT_REFERRAL).length;
+  const appliedWithoutReferral = rows.filter((r) => r.status === JOB_STATUSES.APPLIED_WITHOUT_REFERRAL).length;
   return {
     rows,
     stats: {
       total: rows.length,
-      applied: rows.filter((r) => r.status === "Applied").length,
+      yetToApply,
+      gotReferral,
+      appliedWithoutReferral,
+      applied: gotReferral + appliedWithoutReferral,
     },
   };
 }
@@ -279,7 +382,7 @@ function upsertScrapedJobs(records, source) {
       description: truncateText(record.description, 400),
       source_url: record.source_url || "",
       posted_date: record.posted_date || null,
-      status: "New",
+      status: JOB_STATUSES.YET_TO_APPLY,
       applied_at: null,
       first_seen: now,
       last_seen: now,
@@ -290,27 +393,23 @@ function upsertScrapedJobs(records, source) {
   return { added, ...trackerPayload(store) };
 }
 
-const AUTH_PARTITION = "persist:linkedin-auth";
-const JOBS_HOME = "https://www.linkedin.com/jobs/";
+const AUTH_PARTITION = AUTH_PLATFORMS.linkedin.partition;
+const JOBS_HOME = AUTH_PLATFORMS.linkedin.homeUrl;
 
-/**
- * LinkedIn keeps two cookies that matter:
- *   li_at  the live session. It is a *session* cookie, so it is never written
- *          to disk and is always gone after a restart.
- *   li_rm  the remember-me token, which does persist (about a year).
- *
- * Loading any LinkedIn page with li_rm present makes LinkedIn mint a fresh
- * li_at. Checking only li_at is what made the app ask for a new login on every
- * launch, when the stored token could have restored the session silently.
- */
-async function authSession() {
-  return authView ? authView.webContents.session : session.fromPartition(AUTH_PARTITION);
+async function getPlatformSession(platform) {
+  const cfg = AUTH_PLATFORMS[platform];
+  if (!cfg) return null;
+  const view = authViews.get(platform);
+  if (view && !view.webContents.isDestroyed()) return view.webContents.session;
+  return session.fromPartition(cfg.partition);
 }
 
-async function hasCookie(name) {
+async function hasCookie(name, platform = "linkedin") {
   try {
-    const target = await authSession();
-    for (const domain of [".linkedin.com", ".www.linkedin.com"]) {
+    const cfg = AUTH_PLATFORMS[platform];
+    const target = await getPlatformSession(platform);
+    if (!cfg || !target) return false;
+    for (const domain of cfg.domains) {
       const found = await target.cookies.get({ domain, name });
       const usable = found.find(
         (c) => c.value && (!c.expirationDate || c.expirationDate * 1000 > Date.now())
@@ -321,9 +420,9 @@ async function hasCookie(name) {
   return false;
 }
 
-/** A live, usable session right now. */
+/** A live, usable LinkedIn session right now. */
 async function hasLinkedInSession() {
-  return hasCookie("li_at");
+  return hasCookie("li_at", "linkedin");
 }
 
 /**
@@ -331,44 +430,92 @@ async function hasLinkedInSession() {
  * fired the instant the window is created can come back empty even though the
  * token is on disk. Give it a moment before concluding there is no session.
  */
-async function hasCookieSoon(name, attempts = 5, waitMs = 400) {
+async function hasCookieSoon(name, attempts = 5, waitMs = 400, platform = "linkedin") {
   for (let i = 0; i < attempts; i++) {
-    if (await hasCookie(name)) return true;
+    if (await hasCookie(name, platform)) return true;
     await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
   return false;
 }
 
 /**
- * Get back to a signed-in state without asking the user: if the live cookie is
- * gone but the remember-me token is there, load LinkedIn once to redeem it.
+ * Get back to a signed-in LinkedIn state without asking the user: if the live
+ * cookie is gone but the remember-me token is there, load LinkedIn once to redeem it.
  */
 async function ensureLinkedInSession() {
   if (await hasLinkedInSession()) return true;
-  if (!(await hasCookieSoon("li_rm"))) return false;
-  if (!authView || authView.webContents.isDestroyed()) return false;
+  if (!(await hasCookieSoon("li_rm", 5, 400, "linkedin"))) return false;
+  const linkedinView = authViews.get("linkedin");
+  if (!linkedinView || linkedinView.webContents.isDestroyed()) return false;
 
   try {
-    await authView.webContents.loadURL("https://www.linkedin.com/feed/");
+    await linkedinView.webContents.loadURL("https://www.linkedin.com/feed/");
   } catch (_) {
     return false;
   }
 
   // LinkedIn rotates the remember-me token on each use and revokes stale ones.
   // When it refuses, /feed lands on the login form instead of the feed.
-  const landed = authView.webContents.getURL() || "";
+  const landed = linkedinView.webContents.getURL() || "";
   if (landed.includes("/uas/login") || landed.includes("/login") || landed.includes("/checkpoint")) {
     return false;
   }
   // LinkedIn issues the new session cookie during the page load, which takes a
   // few seconds; a single check right after loadURL resolves is too early.
-  return hasCookieSoon("li_at", 12, 700);
+  return hasCookieSoon("li_at", 12, 700, "linkedin");
 }
 
-/** Drop the stored session so the next login starts clean. */
-async function clearLinkedInSession() {
+async function checkDomLoggedIn(platform) {
+  const view = authViews.get(platform);
+  if (!view || view.webContents.isDestroyed()) return false;
+  const url = (view.webContents.getURL() || "").toLowerCase();
+  if (!url || url.startsWith("file://")) return false;
+  if (url.includes("/login") || url.includes("/nlogin") || url.includes("/auth") || url.includes("/checkpoint")) {
+    return false;
+  }
   try {
-    const target = authView ? authView.webContents.session : session.fromPartition(AUTH_PARTITION);
+    return await view.webContents.executeJavaScript(`(() => {
+      const p = ${JSON.stringify(platform)};
+      const href = location.href.toLowerCase();
+      if (p === 'naukri') {
+        if (href.includes('/mnjuser/')) return true;
+        return Boolean(document.querySelector('.naukri-user, .user-profile, a[href*="/mnjuser/"]') && !document.querySelector('.login_Layer'));
+      }
+      if (p === 'instahyre') {
+        if (href.includes('/candidate/')) return true;
+        return Boolean(document.querySelector('a[href*="/candidate/"], a[href*="/logout"]'));
+      }
+      if (p === 'indeed') {
+        if (!href.includes('indeed.')) return false;
+        return Boolean(document.querySelector('[data-gnav-element-name="Notifications"], [aria-label*="Account"], a[href*="/myjobs"], a[href*="/account/"]') && !document.querySelector('a[href*="account/login"]'));
+      }
+      if (p === 'wellfound') {
+        if (!href.includes('wellfound.com')) return false;
+        return Boolean(document.querySelector('[data-test="UserMenu"], a[href*="/profile"], a[href*="/logout"]') && !document.querySelector('a[href*="/login"]'));
+      }
+      return false;
+    })()`, true);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function isPlatformLoggedIn(platform) {
+  const cfg = AUTH_PLATFORMS[platform];
+  if (!cfg) return null;
+  if (platform === "linkedin") return ensureLinkedInSession();
+
+  for (const cookieName of cfg.authCookies) {
+    if (await hasCookie(cookieName, platform)) return true;
+  }
+  return checkDomLoggedIn(platform);
+}
+
+/** Drop the stored session for a platform so the next login starts clean. */
+async function clearPlatformSession(platform = "linkedin") {
+  try {
+    const target = await getPlatformSession(platform);
+    if (!target) return false;
     await target.clearStorageData({ storages: ["cookies", "localstorage"] });
     return true;
   } catch (_) {
@@ -382,31 +529,70 @@ function sendProgress(event) {
   }
 }
 
-ipcMain.handle("ui:set-mode", async (_evt, mode) => {
-  currentMode = ["auth", "indeed", "greenhouse", "naukri", "instahyre", "wellfound"].includes(mode) ? mode : "public";
-  attachActiveViewForWorkspace();
-  return { mode: currentMode, loggedIn: currentMode === "auth" ? await ensureLinkedInSession() : null };
-});
+ipcMain.handle("ui:set-mode", async (_evt, payload) => {
+  const rawMode = typeof payload === "string" ? payload : payload && payload.mode;
+  const platform = normalizePlatform(rawMode);
+  const supportsLogin = Boolean(AUTH_PLATFORMS[platform]);
+  const loggedIn = supportsLogin ? await isPlatformLoggedIn(platform) : null;
 
-ipcMain.handle("ui:open-login", async () => {
-  if (!authView) return { ok: false };
-  if (await ensureLinkedInSession()) {
-    await authView.webContents.loadURL(JOBS_HOME);
-    return { ok: true, alreadyLoggedIn: true, url: authView.webContents.getURL() };
+  currentMode = platform;
+  if (typeof payload === "object" && payload !== null && typeof payload.signedIn === "boolean") {
+    currentSignedIn = supportsLogin && payload.signedIn;
+  } else if (rawMode === "auth") {
+    currentSignedIn = true;
+  } else {
+    currentSignedIn = supportsLogin && Boolean(loggedIn);
   }
-  await orchestrator.openLogin(authView);
-  return { ok: true, alreadyLoggedIn: false, url: authView.webContents.getURL() };
+
+  if (currentSignedIn) {
+    getOrCreateAuthView(platform);
+  }
+  attachActiveViewForWorkspace();
+  return { mode: currentMode, signedIn: currentSignedIn, supportsLogin, loggedIn };
 });
 
-ipcMain.handle("ui:check-login", async () => {
-  if (!authView) return { loggedIn: false };
-  return { loggedIn: await ensureLinkedInSession(), url: authView.webContents.getURL() };
+ipcMain.handle("ui:open-login", async (_evt, payload) => {
+  const rawMode = typeof payload === "string" ? payload : payload && payload.mode;
+  const location = payload && typeof payload === "object" ? payload.location : "";
+  const platform = normalizePlatform(rawMode || currentMode);
+  const cfg = AUTH_PLATFORMS[platform];
+  if (!cfg) return { ok: false, error: "This source does not require login." };
+
+  currentMode = platform;
+  currentSignedIn = true;
+  const view = getOrCreateAuthView(platform);
+  workspace = "live";
+  attachActiveViewForWorkspace();
+
+  if (await isPlatformLoggedIn(platform)) {
+    await view.webContents.loadURL(cfg.homeUrl);
+    return { ok: true, alreadyLoggedIn: true, url: view.webContents.getURL() };
+  }
+  await orchestrator.openLogin(view, platform, location);
+  return { ok: true, alreadyLoggedIn: false, url: view.webContents.getURL() };
 });
 
-ipcMain.handle("ui:sign-out", async () => {
-  const cleared = await clearLinkedInSession();
-  if (cleared && authView && !authView.webContents.isDestroyed()) {
-    authView.webContents.loadURL("https://www.linkedin.com/login");
+ipcMain.handle("ui:check-login", async (_evt, rawMode) => {
+  const platform = normalizePlatform(rawMode || currentMode);
+  if (!AUTH_PLATFORMS[platform]) return { loggedIn: null, supportsLogin: false };
+  const view = authViews.get(platform);
+  const loggedIn = await isPlatformLoggedIn(platform);
+  return {
+    loggedIn,
+    supportsLogin: true,
+    url: view && !view.webContents.isDestroyed() ? view.webContents.getURL() : "",
+  };
+});
+
+ipcMain.handle("ui:sign-out", async (_evt, rawMode) => {
+  const platform = normalizePlatform(rawMode || currentMode);
+  const cfg = AUTH_PLATFORMS[platform];
+  if (!cfg) return { ok: false, loggedIn: false };
+
+  const cleared = await clearPlatformSession(platform);
+  const view = authViews.get(platform);
+  if (cleared && view && !view.webContents.isDestroyed()) {
+    view.webContents.loadURL(orchestrator.getLoginUrl(platform));
   }
   return { ok: cleared, loggedIn: false };
 });
@@ -416,15 +602,26 @@ ipcMain.on("ui:start-scrape", async (_evt, payload) => {
     sendProgress({ type: "log", message: "A scrape is already running." });
     return;
   }
-  const { mode, keywords, location, experienceLevel, experienceYears, postedWithinHours, maxJobs } = payload;
-  const view = mode === "auth" ? authView : publicView;
+  const { mode, signedIn, recommendedOnly, keywords, location, experienceLevel, experienceYears, postedWithinHours, maxJobs } = payload;
+  const platform = normalizePlatform(mode);
+  const useAuth = Boolean(signedIn) && Boolean(AUTH_PLATFORMS[platform]);
+  const view = useAuth ? getOrCreateAuthView(platform) : guestView;
   if (!view) return;
 
-  if (mode === "auth" && !(await ensureLinkedInSession())) {
-    sendProgress({ type: "error", message: "Not logged in. Click 'Open LinkedIn Login', sign in in the live view, then start the scrape." });
+  currentMode = platform;
+  currentSignedIn = useAuth;
+  attachActiveViewForWorkspace();
+
+  if (useAuth && !(await isPlatformLoggedIn(platform))) {
+    const label = AUTH_PLATFORMS[platform].label;
+    sendProgress({
+      type: "error",
+      message: `Not logged into ${label}. Click 'Open ${label} login' in the form, sign in inside the live view, then start the scrape (or uncheck 'Use signed-in account').`,
+    });
     return;
   }
 
+  const scrapeMode = platform === "linkedin" ? (useAuth ? "auth" : "public") : platform;
   stopRequested = false;
   scrapeInFlight = true;
   sendProgress({ type: "status", status: "running" });
@@ -433,14 +630,16 @@ ipcMain.on("ui:start-scrape", async (_evt, payload) => {
     const records = await orchestrator.runScrape(
       view,
       {
-        mode,
+        mode: scrapeMode,
+        signedIn: useAuth,
+        recommendedOnly: useAuth && Boolean(recommendedOnly),
         keywords,
         location,
         experienceLevel,
         experienceYears,
         postedWithinHours,
         maxJobs,
-        delayRange: mode === "auth" ? [3000, 6000] : [1500, 3500],
+        delayRange: scrapeMode === "auth" ? [3000, 6000] : [1500, 3500],
       },
       { onProgress: sendProgress, shouldStop: () => stopRequested }
     );
@@ -452,7 +651,7 @@ ipcMain.on("ui:start-scrape", async (_evt, payload) => {
       return;
     }
 
-    const tracker = upsertScrapedJobs(records, mode);
+    const tracker = upsertScrapedJobs(records, scrapeMode);
     sendProgress({
       type: "log",
       message: `${tracker.added} new job${tracker.added === 1 ? "" : "s"} added to the tracker (${tracker.stats.applied} applied of ${tracker.stats.total} tracked).`,
@@ -486,6 +685,17 @@ ipcMain.handle("ui:set-workspace", async (_evt, next) => {
 
 ipcMain.handle("tracker:list", async () => trackerPayload(loadTracker()));
 
+// Opens the posting in the user's browser without changing status so they can ask for a referral.
+ipcMain.handle("tracker:open", async (_evt, key) => {
+  const store = loadTracker();
+  const job = store.jobs[key];
+  if (!job) return { ok: false, error: "That job is no longer in the tracker." };
+  if (!job.source_url) return { ok: false, error: "This job has no URL to open." };
+
+  await shell.openExternal(job.source_url);
+  return { ok: true };
+});
+
 // Opens the posting in the user's own browser — where they are already logged
 // in — and marks the row applied in the same click.
 ipcMain.handle("tracker:apply", async (_evt, key) => {
@@ -496,8 +706,10 @@ ipcMain.handle("tracker:apply", async (_evt, key) => {
   if (job.source_url) {
     await shell.openExternal(job.source_url);
   }
-  job.status = "Applied";
-  job.applied_at = new Date().toISOString();
+  const current = normalizeStatus(job.status);
+  job.status =
+    current === JOB_STATUSES.YET_TO_APPLY ? JOB_STATUSES.APPLIED_WITHOUT_REFERRAL : current;
+  job.applied_at = job.applied_at || new Date().toISOString();
   saveTracker(store);
   return { ok: true, ...trackerPayload(store) };
 });
@@ -506,8 +718,9 @@ ipcMain.handle("tracker:set-status", async (_evt, { key, status }) => {
   const store = loadTracker();
   const job = store.jobs[key];
   if (!job) return { ok: false, error: "That job is no longer in the tracker." };
-  job.status = status === "Applied" ? "Applied" : "New";
-  job.applied_at = status === "Applied" ? job.applied_at || new Date().toISOString() : null;
+  const next = normalizeStatus(status);
+  job.status = next;
+  job.applied_at = isAppliedStatus(next) ? job.applied_at || new Date().toISOString() : null;
   saveTracker(store);
   return { ok: true, ...trackerPayload(store) };
 });

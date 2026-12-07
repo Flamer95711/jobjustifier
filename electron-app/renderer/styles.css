@@ -116,6 +116,7 @@ body.tracker-open #logRail { display: none; }
 }
 
 .accent-signal { color: var(--signal); }
+.accent-referral { color: var(--linkedin-auth); }
 .accent-settled { color: var(--settled); }
 
 .ledger-label {
@@ -279,14 +280,57 @@ body.tracker-open #logRail { display: none; }
   color: var(--dimmer);
 }
 
-#authControls {
-  margin-top: 12px;
+#authControls.form-auth-box {
+  margin-top: 0;
+  margin-bottom: 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: var(--ink);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-#authControls.hidden { display: none; }
+#authControls.hidden,
+.form-auth-actions.hidden {
+  display: none;
+}
+
+.form-auth-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--edge-soft);
+}
+
+label.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 0;
+  font-size: 12px;
+  color: var(--paper);
+  cursor: pointer;
+  user-select: none;
+}
+
+label.checkbox-row.sub-check {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+label.checkbox-row input[type="checkbox"] {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--signal);
+  cursor: pointer;
+  flex: none;
+}
 
 label {
   display: block;
@@ -520,8 +564,8 @@ button {
 .col-where { width: 150px; }
 .col-exp { width: 130px; }
 .col-risk { width: 120px; }
-.col-status { width: 90px; }
-.col-apply { width: 110px; }
+.col-status { width: 195px; }
+.col-apply { width: 190px; }
 
 .row-role { font-weight: 550; }
 
@@ -575,12 +619,61 @@ tbody tr[data-source="ycombinator"] { border-left-color: var(--ycombinator); }
 .risk.unknown .risk-fill { background: var(--dimmer); }
 .risk.high { color: var(--alarm); }
 
-.status-tag {
+.status-select {
+  display: inline-block;
+  width: auto;
+  min-width: 175px;
+  margin-top: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--slate);
+  color: var(--paper);
   font-size: 11.5px;
-  color: var(--dim);
+  font-weight: 550;
+  cursor: pointer;
 }
 
-.status-tag.applied { color: var(--settled); }
+.status-select.status-yet {
+  border-color: rgba(242, 163, 60, 0.45);
+  color: var(--signal);
+}
+
+.status-select.status-referral {
+  border-color: rgba(122, 167, 245, 0.55);
+  color: var(--linkedin-auth);
+}
+
+.status-select.status-direct {
+  border-color: rgba(79, 208, 166, 0.45);
+  color: var(--settled);
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.open-job-btn {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--edge);
+  background: transparent;
+  color: var(--paper);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.open-job-btn:hover:not(:disabled) {
+  background: var(--slate-high);
+  border-color: var(--linkedin-auth);
+  color: var(--linkedin-auth);
+}
+
+.open-job-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .apply-btn {
   padding: 5px 12px;

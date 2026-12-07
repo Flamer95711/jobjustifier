@@ -22,6 +22,10 @@
         <span class="ledger-label">to apply</span>
       </div>
       <div class="ledger-cell">
+        <span class="ledger-value accent-referral" id="statReferral">0</span>
+        <span class="ledger-label">got referral</span>
+      </div>
+      <div class="ledger-cell">
         <span class="ledger-value accent-settled" id="statApplied">0</span>
         <span class="ledger-label">applied</span>
       </div>
@@ -40,11 +44,8 @@
     <div class="rail-section">
       <h2 class="rail-title">Where to search</h2>
       <div id="modeTabs" class="sources">
-        <button class="tab active" data-mode="public" data-source="linkedin">
+        <button class="tab active" data-mode="linkedin" data-source="linkedin">
           <span class="source-dot" data-source="linkedin"></span> LinkedIn
-        </button>
-        <button class="tab" data-mode="auth" data-source="linkedin-auth">
-          <span class="source-dot" data-source="linkedin-auth"></span> LinkedIn, signed in
         </button>
         <button class="tab" data-mode="indeed" data-source="indeed">
           <span class="source-dot" data-source="indeed"></span> Indeed
@@ -67,20 +68,30 @@
       </div>
 
       <p id="modeNote" class="note">
-        Reads LinkedIn's logged-out job pages. Keep the volume low — LinkedIn throttles guests quickly.
+        Reads LinkedIn's logged-out job pages, or sign in below for personalized &amp; recommended jobs.
       </p>
-
-      <div id="authControls" class="hidden">
-        <button id="loginBtn" class="secondary">Open LinkedIn login</button>
-        <div class="auth-row">
-          <div id="loginStatus" class="status-pill unknown"><span class="dot"></span>Checking session</div>
-          <button id="signOutBtn" class="ghost-btn">Sign out</button>
-        </div>
-      </div>
     </div>
 
     <form id="scrapeForm" class="rail-section">
       <h2 class="rail-title">What to look for</h2>
+
+      <div id="authControls" class="form-auth-box">
+        <label class="checkbox-row">
+          <input type="checkbox" id="useSignedIn" />
+          <span>Sign in to <span id="authPlatformName">LinkedIn</span> (recommended jobs)</span>
+        </label>
+        <div id="authActionPanel" class="form-auth-actions hidden">
+          <button type="button" id="loginBtn" class="secondary">Open LinkedIn login</button>
+          <div class="auth-row">
+            <div id="loginStatus" class="status-pill unknown"><span class="dot"></span>Checking session</div>
+            <button type="button" id="signOutBtn" class="ghost-btn">Sign out</button>
+          </div>
+          <label class="checkbox-row sub-check">
+            <input type="checkbox" id="recommendedOnly" />
+            <span>Fetch personalized recommended feed</span>
+          </label>
+        </div>
+      </div>
 
       <label>Role
         <input type="text" id="keywords" list="jobProfileList" placeholder="Software Engineer" required autocomplete="off" />
@@ -159,8 +170,9 @@
       <div class="pane-head">
         <div class="tracker-filters" id="trackerFilters">
           <button class="tracker-filter active" data-filter="all">Everything</button>
-          <button class="tracker-filter" data-filter="new">To apply</button>
-          <button class="tracker-filter" data-filter="applied">Applied</button>
+          <button class="tracker-filter" data-filter="yet_to_apply">Yet to be applied</button>
+          <button class="tracker-filter" data-filter="got_referral">Got referral</button>
+          <button class="tracker-filter" data-filter="applied_without_referral">Applied without referral</button>
         </div>
         <div class="pane-tools">
           <span id="trackerStats" class="tracker-stats">0 applied of 0</span>
@@ -182,7 +194,7 @@
               <th class="col-where">Where</th>
               <th class="col-exp">Experience</th>
               <th class="col-status">Status</th>
-              <th class="col-apply"></th>
+              <th class="col-apply">Actions</th>
             </tr>
           </thead>
           <tbody>
